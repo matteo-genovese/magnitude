@@ -1,5 +1,52 @@
 # @magnitudedev/cli
 
+## 0.3.20
+
+### Patch Changes
+
+- [`f634e8a`](https://github.com/magnitudedev/magnitude/commit/f634e8a226187da6be912b7be6662da17b1337f2) Thanks [@anerli](https://github.com/anerli)! - Add full Amazon Ergo (1.1T / 55B active MoE) family support and Magnitude-native `rht256` input-basis rotation across CPU, Metal, CUDA, and Vulkan:
+
+  - Add the `magnitude-family-ergo` family crate and registry wiring for Ergo's 64-layer hybrid attention (3:1 local 512-window SWA with interleaved RoPE / global NoPE), leading dense non-gated ReLU^2 layer, biased sigmoid top-8 MoE with per-expert and shared-expert output RMSNorm, and spherical gated post-norm residuals.
+  - Add cross-backend `gated_post_norm_residual`, `routed_expert_norm`, fused `routed_down_norm_combine`, and streamed plain-expansion `routed_up_part` kernels with import-time spherical skip/sigmoid folding and CPU-site 5-stage `NORM_COMBINE` support.
+  - Add fail-closed `magnitude.input_basis` (`rht256`) support with exact 256-lane SplitMix64 Sylvester FWHT kernels (`block_fwht_256` and fused `routed_experts_up` RHT across BF16 and INT8 paths) for high-fidelity 2-bit routed expert quants (`IQ2_XXS`, `IQ2_S`).
+  - Add native Ergo chat template parsing (`parsers/ergo.cpp`), Jinja `**kwargs` unpacking, the `ergo` tokenizer profile, and GGUF conversion for Ergo and `Ergo-DSpark` (`magnitude_conversion/ergo.py`).
+
+- [`f634e8a`](https://github.com/magnitudedev/magnitude/commit/f634e8a226187da6be912b7be6662da17b1337f2) Thanks [@anerli](https://github.com/anerli)! - Add multi-device (multi-GPU) inference across the engine, service, CLI, and web UI ([#354](https://github.com/magnitudedev/magnitude/issues/354)):
+
+  - Add cross-GPU topology link discovery, communication cost modeling, and a multi-device placement solver supporting automatic device subset selection (`AutoMesh`), tensor-parallel / expert-parallel sharded execution, data-parallel routing, and distributed streamed expert banks with sharded KV and recurrent state stores.
+  - Add whole-step CUDA prefill DAGs (1 graph per rank), static streamed expert parallelism, unrounded attention output and expert-ownership routed kernels, two-phase barriers, and rank-local admission.
+  - Expose multi-device selection, live runtime swap, and mesh placement previews through the service API, `magnitude devices` CLI subcommand, and web UI GPU picker and placement views.
+
+- [#380](https://github.com/magnitudedev/magnitude/pull/380) [`9b26ef5`](https://github.com/magnitudedev/magnitude/commit/9b26ef58932de8a17272cedac3bfde46bc5d2a7c) Thanks [@thrgreenwald](https://github.com/thrgreenwald)! - Add per-model configurable context windows across the inference engine, CLI, Desktop app, and coding harness integrations, plus live compaction and routing fixes for Codex and Hermes:
+
+  - Allow pinning each local model to a specific context window or leaving it on Automatic (`magnitude models context <model> <auto | size>` and the Desktop Models context picker), with real-time per-tier memory, speed, drafter, and MoE residency previews across the half-step context ladder (including tight-fit contexts below 32K) and zero-disruption reload on active streams.
+  - Automatically resync all connected coding harnesses (Claude Code, Codex, OpenCode V1/V2, Pi, Hermes, Oh My Pi, Cline, OpenClaw) whenever a model's served context window or fitting model set changes.
+  - Support Codex `0.173.0+` / `0.174.0` `responses_compaction_v2` (`compaction_trigger`, `compaction` output items, replay closure, mid-conversation `developer`/`system` messages, WebSocket history reset, and local-to-OpenAI compaction portability in the Codex proxy).
+  - Add a dedicated `/inference/v1/proxies/hermes` proxy exposing local models under `magnitude-local/<id>` so Hermes `v0.23.6+` routes directly to Magnitude without `hf:`/`local:` provider-alias hijacking while preserving per-model `context_length` and `reasoning_overrides`.
+
+- [`37a7a15`](https://github.com/magnitudedev/magnitude/commit/37a7a156bad47d24123aaf07fa57b195deb6b66b) Thanks [@thrgreenwald](https://github.com/thrgreenwald)! - Fix Windows WDDM CUDA OOMs, grammar compilation OOM, long-context streamed MoE memory leaks, Vulkan preparation/barrier bugs, OpenAI/Qoder API compatibility, and Usage tab layout:
+
+  - Prevent Windows WDDM discrete CUDA VRAM and shared-memory OOMs (`CUDA upload: out of memory (2)`) on 8 GB GPUs by enabling projected-occupancy elastic cache reserve on WDDM CUDA, querying `DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL` headroom with live `cuMemHostRegister` tracking, deferring `begin_host_backing()` past `measure_load()` and `warm_up()`, using inline `cuMemcpyHtoD_v2` for tiny control-word uploads, and propagating CUDA upload OOM as typed `InsufficientMemory` ([#375](https://github.com/magnitudedev/magnitude/issues/375), [#377](https://github.com/magnitudedev/magnitude/issues/377)).
+  - Eliminate system RAM OOMs when compiling large tool-calling GBNF grammars (e.g., OpenCode / Qwen4) by bounding `certify` context/simultaneity sets, avoiding fuel exhaustion during unpeeled `Plan::build()` fanout reduction, short-circuiting zero-fuel `Regexes` queries with memoization and a `derivre` panic guard, and adding single-flight deduplication to `CompileCache` ([#374](https://github.com/magnitudedev/magnitude/issues/374)).
+  - Prevent 50 GB prefill overhead spikes and permanent `GroupClass` leaks on long-context streamed MoE models (e.g., DeepSeek V4.1 Flash at 173K+ context) by capping streamed MoE `pass` width, pricing prefill at real coexisting bank residency + refill cost, pricing and bounding chained tentative `Window` state slabs, and unconditionally rolling back unchained `CommittedKind::GroupClass` on `provision()` / `can_reserve()` / `submit_group()` failure ([#378](https://github.com/magnitudedev/magnitude/issues/378)).
+  - Eliminate permanent `PoolClass::State` `releasing`/`shed` headroom leaks and enable synchronous whole-bank shrinking on growing context (fixing premature `context_exceeds_memory` refusals on 12 GB CUDA); eliminate all 9 `SubmitError` capacity bypass wrappers, add bounded mid-submit capacity relief/retry, and retain steady-state Vulkan argument upload chunks (fixing spurious `device_lost` HTTP 500s on 8 GB Vulkan).
+  - Precompile zero-parameter `tuned*` vision kernels and linked-tier `routed_stage_host` during `Prepare`, fix `vision.glsl` preprocessor integer suffixes for non-matrix Vulkan devices, remove redundant `vkGetPipelineCacheData` calls in `DirectModule::load`, and emit `>= 10s` formation diagnostics ([#371](https://github.com/magnitudedev/magnitude/issues/371)).
+  - Replace legacy `memoryBarrierShared()` / `memoryBarrierBuffer()` calls in Vulkan streaming shaders and `routed_output.comp` with explicit Vulkan Memory Model `controlBarrier`/`memoryBarrier` (`MakeAvailable | MakeVisible`) semantics ([#355](https://github.com/magnitudedev/magnitude/issues/355)).
+  - Broaden OpenAI Chat Completions, Responses, and Anthropic API compatibility for Qoder and Go-based clients (nullable/omitted tool `parameters`, Go null JSON Schema keywords, `system`/`developer`/`assistant` content-part arrays, mid-conversation `system` projection, negative `seed`, optional `ResponseText.format`, empty Anthropic `system`) and add `reasoning` / `enable_thinking` parity on `/v1/chat/completions` ([#376](https://github.com/magnitudedev/magnitude/issues/376)).
+  - Prevent Desktop Settings → Usage tab token figures from overlapping on wide windows by using responsive wrapping columns ([#368](https://github.com/magnitudedev/magnitude/issues/368)).
+
+- [#381](https://github.com/magnitudedev/magnitude/pull/381) [`ef84f0d`](https://github.com/magnitudedev/magnitude/commit/ef84f0d3ad0738361102c13539dd54e6fb1fdde0) Thanks [@thrgreenwald](https://github.com/thrgreenwald)! - Harden Windows code signing, PE metadata, and installer packaging to eliminate antivirus false positives and Smart App Control blocks ([#335](https://github.com/magnitudedev/magnitude/issues/335)):
+
+  - Embed complete Windows PE `VS_VERSION_INFO` (`CompanyName = Magnitude AI Inc.`, proper `InternalName`/`OriginalFilename`), application icons, and Windows 10/11 `asInvoker` `RT_MANIFEST` across `magnitude-cli.exe`, `magnitude-service.exe`, `magnitude-inference.exe`, `magnitude-launcher.exe`, `desktop-host.node`, `MagnitudeInstallGuard.dll`, `Magnitude.exe`, and the NSIS installer/uninstaller.
+  - Authenticode-sign embedded `desktop-host.node` and `rg.exe` before Bun compiles them, sign all unsigned Electron helper DLLs (`dxcompiler.dll`, `ffmpeg.dll`, `libEGL.dll`, `libGLESv2.dll`, `vk_swiftshader.dll`, `vulkan-1.dll`) while preserving valid Microsoft signatures, stop obfuscating NSIS payloads as `000000.bin`, and enforce zero unsigned binaries in build/acceptance checks.
+  - Authenticode-sign `install.ps1` during install-script sync and add a WinGet 1.6.0 manifest generator (`MagnitudeAI.Magnitude`).
+
+- [`ad5cc9c`](https://github.com/magnitudedev/magnitude/commit/ad5cc9cca250e945bb8a5ca696207ca001bdc4b1) Thanks [@thrgreenwald](https://github.com/thrgreenwald)! - Add full-release version pinning and rollback across installers, CLI, Desktop UI, and `~/.magnitude/config.json` ([#343](https://github.com/magnitudedev/magnitude/issues/343)):
+  - Store the pinned version in `~/.magnitude/config.json` (`pinnedVersion`), pausing automatic updates and idle background installs while keeping scheduled `/api/update?pinned=1` checks active, and automatically staging a target version when `config.json` is edited.
+  - Support `--version` / `MAGNITUDE_VERSION` in `install.sh` and `-Version` / `MAGNITUDE_VERSION` in `install.ps1` (for both CLI-only and Desktop installs, including Linux package downgrades and pre-pin release fallbacks).
+  - Add `magnitude update install <version>`, `magnitude update pin`, and `magnitude update unpin`, plus pinned state reporting in `magnitude status` and `magnitude update status`.
+  - Add **Settings → About → Release** dropdown with quick **`Revert to <previous>`** rollback (when a prior older release exists) and native confirmation dialog, plus paused **Settings → General → Automatic updates** with one-click **Unpin**.
+
 ## 0.3.19
 
 ### Patch Changes
